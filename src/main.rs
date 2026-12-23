@@ -6,6 +6,7 @@ mod led_mouse;
 mod led_steam;
 mod razer;
 mod steam;
+mod text;
 mod upower;
 
 use ksni::blocking::TrayMethods;
@@ -13,6 +14,7 @@ use ksni::menu::StandardItem;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use text::tr;
 
 // How soon devices appear and disappear
 const SCAN_INTERVAL: Duration = Duration::from_secs(5);
@@ -49,8 +51,8 @@ struct Device {
 
 impl Device {
     fn text(&self) -> String {
-        let charging = if self.battery.charging { " (lädt)" } else { "" };
-        format!("{}: {} %{charging}", self.name, self.battery.percent)
+        let charging = if self.battery.charging { tr(" (lädt)", " (charging)") } else { "" };
+        format!("{}: {}{}{charging}", self.name, self.battery.percent, tr(" %", "%"))
     }
 }
 
@@ -164,7 +166,7 @@ struct BatteryTray {
 impl BatteryTray {
     fn lines(&self) -> Vec<String> {
         if self.devices.is_empty() {
-            return vec!["Keine Geräte".into()];
+            return vec![tr("Keine Geräte", "No devices").into()];
         }
         self.devices.iter().map(Device::text).collect()
     }
@@ -174,20 +176,13 @@ impl BatteryTray {
         let mut controllers = self.devices.iter().filter(|d| d.name == steam::NAME).peekable();
         controllers.peek()?;
         // Without Steam the battery comes from UPower and the LED is off limits
-        let missing = (!controllers.any(|d| d.id.starts_with("/dev/"))).then_some("nur mit Steam");
+        let missing = (!controllers.any(|d| d.id.starts_with("/dev/"))).then_some(tr("nur mit Steam", "needs Steam"));
         Some(led_item(led::CONTROLLER, missing, |t| &t.controller_led))
     }
 
     /// Only there while a Viper V3 Pro is.
     fn mouse_led_item(&self) -> Option<ksni::MenuItem<Self>> {
-        let connected = |id| self.devices.iter().any(|d| d.id.contains(id));
-        let missing = if connected(":1532:00C0.") {
-            (!led_mouse::accessible()).then_some("udev-Regel fehlt")
-        } else if connected(":1532:00C1.") {
-            Some("nur am Kabel")
-        } else {
-            return None;
-        };
+        let missing = (!led_mouse::accessible()?).then_some(tr("udev-Regel fehlt", "udev rule missing"));
         Some(led_item(led::MOUSE, missing, |t| &t.mouse_led))
     }
 }
@@ -199,12 +194,12 @@ fn led_item(
     commands: fn(&BatteryTray) -> &Sender<led::Command>,
 ) -> ksni::MenuItem<BatteryTray> {
     StandardItem {
-        label: missing.map_or_else(|| format!("{}…", info.title), |m| format!("{} ({m})", info.title)),
+        label: missing.map_or_else(|| format!("{}…", info.title()), |m| format!("{} ({m})", info.title())),
         icon_name: "color-management".into(),
         enabled: missing.is_none(),
         activate: Box::new(move |t: &mut BatteryTray| {
             if commands(t).send(led::Command::OpenEditor).is_err() {
-                eprintln!("{}: Steuerung läuft nicht", info.title);
+                eprintln!("{}: LED thread has ended", info.title());
             }
         }),
         ..Default::default()
@@ -220,7 +215,7 @@ impl ksni::Tray for BatteryTray {
     }
 
     fn title(&self) -> String {
-        "Akkustand".into()
+        tr("Akkustand", "Battery levels").into()
     }
 
     fn category(&self) -> ksni::Category {
@@ -237,7 +232,7 @@ impl ksni::Tray for BatteryTray {
 
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip {
-            title: "Akkustand".into(),
+            title: tr("Akkustand", "Battery levels").into(),
             description: self.lines().join("\n"),
             ..Default::default()
         }
@@ -259,7 +254,7 @@ impl ksni::Tray for BatteryTray {
         items.extend(self.mouse_led_item());
         items.push(
             StandardItem {
-                label: "Beenden".into(),
+                label: tr("Beenden", "Quit").into(),
                 icon_name: "application-exit".into(),
                 // SAFETY: only sends a signal, handled by quit_on_signal
                 activate: Box::new(|_| unsafe {
@@ -286,7 +281,7 @@ fn block_signals() -> libc::sigset_t {
     }
 }
 
-/// On "Beenden", logout or kill, gives the LEDs back before the tray exits.
+/// On "Quit", logout or kill, gives the LEDs back before the tray exits.
 fn quit_on_signal(signals: libc::sigset_t, leds: Vec<(Sender<led::Command>, JoinHandle<()>)>) {
     std::thread::spawn(move || {
         let mut signal = 0;
@@ -329,7 +324,7 @@ fn main() {
     let mut icons = match icon::IconWriter::new() {
         Ok(w) => w,
         Err(e) => {
-            eprintln!("Icon-Verzeichnis: {e}");
+            eprintln!("Icon directory: {e}");
             std::process::exit(1);
         }
     };
@@ -356,7 +351,7 @@ fn main() {
     let handle = match tray.spawn() {
         Ok(h) => h,
         Err(e) => {
-            eprintln!("Tray-Icon konnte nicht erstellt werden: {e}");
+            eprintln!("Could not create the tray icon: {e}");
             std::process::exit(1);
         }
     };

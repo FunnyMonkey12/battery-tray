@@ -22,8 +22,7 @@ USB `28de:1304` (Puck) or `28de:1302` (cable), firmware `6B19C043`. Commands are
 
 ## Razer Viper V3 Pro
 
-USB `1532:00C0` (cable), interface 0. Read from firmware 1.14, tried on 1.11. Over
-the wireless dongle (`1532:00C1`) this is untested.
+USB `1532:00C0` (cable), interface 0. Read from firmware 1.14, tried on 1.11.
 
 The usual Razer LED commands (classes `03` and `0F`) are not implemented. There
 is a factory test instead that switches the LED pins.
@@ -50,5 +49,30 @@ Commands are 90-byte feature reports with report number 0:
 > not try out other commands of class `FE` either, some are radio tests.
 
 The mouse takes about 330 commands per second. That is enough to mix colors by
-switching between the three, but a color with a share of only a few percent
+switching between them, but a color with a share of only a few percent
 flickers visibly. The app therefore mixes in sixths.
+
+### Dongle
+
+USB `1532:00C1`, interface 0. What it does with `FE/33` depends on its firmware:
+
+- **1.11** (tried) passes it on to the mouse, like the other commands here. That
+  takes about 10 ms each, too slow to mix colors without flicker.
+- **1.14** (only read) handles it itself and switches the LED of the dongle.
+
+Class `04` reaches the mouse in both.
+
+### Mouse over the air
+
+When the DPI stages are set, the mouse shows the color of the active stage for 3
+seconds: 1 red, 2 green, 3 blue, 4 cyan, 5 yellow.
+
+| Class/command | Arguments | Effect |
+|---|---|---|
+| `04/85` | `00`, 6 zeros | Read the DPI: `00 <x high> <x low> <y high> <y low>` |
+| `04/06` | `00 <active, from 1> <count>`, then per stage `<index> <x high> <x low> <y high> <y low> 00 00` | Set the stages and show the color |
+| `04/86` | `01`, 37 zeros | Read the stages stored in the profile |
+
+The first argument is the storage: `00` is RAM, `01` the profile in flash. Do not
+write to the profile again and again. If all stages have the current DPI, choosing
+one only changes the color. Repeated every 2 seconds, the LED stays on.

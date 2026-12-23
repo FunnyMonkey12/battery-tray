@@ -8,16 +8,16 @@ Viper V3 Pro to any color, without custom firmware.
   and a bolt while anything is charging.
 - LED editor with color, brightness and a rainbow with adjustable speed. Changes
   show on the device while you drag.
-- No daemon, no root, under 2000 lines of Rust.
+- No daemon, no root, about 2000 lines of Rust.
 
-The menu and the editor are in German.
+The app is in German if your system is, otherwise in English.
 
 ## Supported devices
 
 | Device | Battery | LED |
 |---|---|---|
 | Steam Controller (2026), Puck or cable | yes | while Steam is running |
-| Razer Viper V3 Pro | through OpenRazer | on the cable only, experimental |
+| Razer Viper V3 Pro | through OpenRazer | yes, five fixed colors when wireless; experimental |
 | Razer BlackShark V2 Pro (2.4 GHz dongle `1532:0555`) | yes | no |
 | Other devices supported by [OpenRazer](https://openrazer.github.io/) | if the driver reports a battery | no |
 | Anything UPower knows, e.g. Bluetooth headphones | yes | no |
@@ -52,12 +52,17 @@ sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=hidraw
 
 - **Steam Controller:** opening the controller makes the kernel driver drop its
   own gamepad, so the app only touches it while Steam has it open anyway.
-- **Viper V3 Pro:** its LED is switched through a factory test, because the
-  firmware has no LED command. The LED can only be red, green, blue, white or
-  off; other colors are mixed by fast switching, so they come in steps and may
-  flicker a little. While a mixed color is shown, other programs that ask the
-  mouse for its battery may get no answer.
-- Nothing is written to the devices' permanent memory. On exit, both LEDs go back
+- **Viper V3 Pro on the cable:** the LED is switched through a
+  factory test, because the firmware has no LED command. It can only be red,
+  green, blue, white or off; other colors are mixed by fast switching, so they
+  come in steps and may flicker a little. While a mixed color is shown, other
+  programs that ask the mouse for its battery may get no answer.
+- **Viper V3 Pro, wireless:** the app keeps the mouse's DPI display on, which knows
+  red, green, blue, cyan and yellow. Your DPI stays the same, but the DPI button
+  has no effect while a color is set, and the battery drains faster. Your stages
+  come back when you return to the status display or quit. After a crash, turn
+  the mouse off and on.
+- Nothing is written to the devices' permanent memory. On exit, the LEDs go back
   to their normal behavior.
 - The LED commands are undocumented and were found by reading the firmware. They
   may stop working after an update. Use them at your own risk.

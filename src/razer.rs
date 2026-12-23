@@ -1,5 +1,6 @@
 //! Batteries of all devices bound to the OpenRazer kernel drivers (sysfs).
 
+use crate::text::tr;
 use crate::{Battery, Reading};
 use std::fs;
 use std::path::Path;
@@ -28,7 +29,7 @@ pub fn read() -> Result<Vec<Reading>, String> {
         let name = kind.trim().trim_end_matches(" (Wireless)").trim_end_matches(" (Wired)");
         readings.push(Reading {
             id: dir.to_string_lossy().into_owned(),
-            name: if name.is_empty() { "Razer-Gerät".into() } else { name.into() },
+            name: if name.is_empty() { tr("Razer-Gerät", "Razer device").into() } else { name.into() },
             battery: read_battery(&dir)?,
         });
     }
@@ -39,9 +40,9 @@ pub fn read() -> Result<Vec<Reading>, String> {
 fn read_battery(dir: &Path) -> Result<Option<Battery>, String> {
     let _lock = CHANNEL.lock().unwrap_or_else(PoisonError::into_inner);
     let raw = fs::read_to_string(dir.join("charge_level")).map_err(|e| e.to_string())?;
-    let level: u32 = raw.trim().parse().map_err(|_| format!("ungültiger Wert {raw:?}"))?;
+    let level: u32 = raw.trim().parse().map_err(|_| format!("invalid value {raw:?}"))?;
     if level > 255 {
-        return Err(format!("ungültiger Wert {level}"));
+        return Err(format!("invalid value {level}"));
     }
     // The driver reports 0 when the wireless link times out (e.g. right after
     // boot); a device that is really at 0 % cannot answer either

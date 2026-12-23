@@ -1,5 +1,5 @@
-// LED editor, run by led.rs with `qml6 led_editor.qml -- <mode> <#rrggbb> <percent> <seconds> <title>`.
-// Every change is logged as one line in the same format without the title, so the tray can apply it live.
+// LED editor, run by led.rs with `qml6 led_editor.qml -- <mode> <#rrggbb> <percent> <seconds> <title> <hint> <de|en>`.
+// Every change is logged as one line with the first four, so the tray can apply it live.
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -8,7 +8,7 @@ import QtQuick.Templates as T
 ApplicationWindow {
     id: root
 
-    readonly property var initial: Qt.application.arguments.slice(-5)
+    readonly property var initial: Qt.application.arguments.slice(-7)
     readonly property color initialColor: initial[1]
     property string mode: initial[0]
     readonly property color chosen: Qt.hsva(hue.value, saturation.value, 1, 1)
@@ -21,6 +21,9 @@ ApplicationWindow {
     minimumHeight: content.implicitHeight + 32
     maximumHeight: minimumHeight
 
+    function tr(de, en) {
+        return initial[6] === "de" ? de : en;
+    }
     function send() {
         console.log(mode, chosen.toString(), Math.round(brightness.value), speed.seconds);
     }
@@ -81,7 +84,7 @@ ApplicationWindow {
         spacing: 6
 
         Repeater {
-            model: [["status", "Statusanzeige (Standard)"], ["color", "Eigene Farbe"], ["rainbow", "Regenbogen"]]
+            model: [["status", root.tr("Statusanzeige (Standard)", "Status display (default)")], ["color", root.tr("Eigene Farbe", "Custom color")], ["rainbow", root.tr("Regenbogen", "Rainbow")]]
             RadioButton {
                 required property var modelData
                 text: modelData[1]
@@ -93,10 +96,10 @@ ApplicationWindow {
             }
         }
 
-        Label { text: "Farbton"; Layout.topMargin: 8 }
+        Label { text: hue.Accessible.name; Layout.topMargin: 8 }
         Bar {
             id: hue
-            Accessible.name: "Farbton"
+            Accessible.name: root.tr("Farbton", "Hue")
             value: Math.max(0, root.initialColor.hsvHue)
             knob: Qt.hsva(value, 1, 1, 1)
             onMoved: root.colorMoved()
@@ -112,10 +115,10 @@ ApplicationWindow {
             }
         }
 
-        Label { text: "Sättigung" }
+        Label { text: saturation.Accessible.name }
         Bar {
             id: saturation
-            Accessible.name: "Sättigung"
+            Accessible.name: root.tr("Sättigung", "Saturation")
             value: root.initialColor.hsvSaturation
             knob: root.chosen
             onMoved: root.colorMoved()
@@ -126,10 +129,10 @@ ApplicationWindow {
             }
         }
 
-        Label { text: "Helligkeit: " + Math.round(brightness.value) + " %" }
+        Label { text: root.tr("Helligkeit: ", "Brightness: ") + Math.round(brightness.value) + root.tr(" %", "%") }
         Bar {
             id: brightness
-            Accessible.name: "Helligkeit"
+            Accessible.name: root.tr("Helligkeit", "Brightness")
             // The firmware's own display is not affected
             enabled: root.mode !== "status"
             from: 1
@@ -145,12 +148,12 @@ ApplicationWindow {
             }
         }
 
-        Label { text: "Regenbogen-Tempo: eine Runde in " + speed.seconds + " s" }
+        Label { text: root.tr("Regenbogen-Tempo: eine Runde in ", "Rainbow speed: one round in ") + speed.seconds + " s" }
         Bar {
             id: speed
             // Logarithmic, 60 s on the left to 3 s on the right
             readonly property int seconds: Math.round(60 * Math.pow(3 / 60, value))
-            Accessible.name: "Regenbogen-Tempo"
+            Accessible.name: root.tr("Regenbogen-Tempo", "Rainbow speed")
             enabled: root.mode === "rainbow"
             value: Math.log(Number(root.initial[3]) / 60) / Math.log(3 / 60)
             knob: root.palette.highlight
@@ -160,6 +163,15 @@ ApplicationWindow {
                 GradientStop { position: 0; color: root.palette.mid }
                 GradientStop { position: 1; color: root.palette.mid }
             }
+        }
+
+        Label {
+            text: root.initial[5]
+            visible: text !== ""
+            wrapMode: Text.Wrap
+            opacity: 0.7
+            Layout.fillWidth: true
+            Layout.topMargin: 8
         }
     }
 }

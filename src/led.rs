@@ -1,6 +1,7 @@
 //! LEDs with a free color, brightness and rainbow: settings, editor window and
 //! the loop that drives a device.
 
+use crate::text::{self, tr};
 use std::f32::consts::PI;
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -26,16 +27,31 @@ pub trait Light {
     fn release(&mut self);
 }
 
-/// What tells the LEDs apart.
+/// What tells the LEDs apart. Texts are German and English.
+#[derive(Clone, Copy)]
 pub struct Info {
-    /// For the editor window and error messages
-    pub title: &'static str,
+    title: (&'static str, &'static str),
+    /// Shown in the editor
+    hint: (&'static str, &'static str),
     /// Settings file
-    pub file: &'static str,
+    file: &'static str,
 }
 
-pub const CONTROLLER: Info = Info { title: "Controller-LED", file: "led" };
-pub const MOUSE: Info = Info { title: "Maus-LED", file: "led-mouse" };
+impl Info {
+    pub fn title(&self) -> &'static str {
+        tr(self.title.0, self.title.1)
+    }
+}
+
+pub const CONTROLLER: Info = Info { title: ("Controller-LED", "Controller LED"), hint: ("", ""), file: "led" };
+pub const MOUSE: Info = Info {
+    title: ("Maus-LED", "Mouse LED"),
+    hint: (
+        "Über Funk zeigt die Maus nur Rot, Gelb, Grün, Cyan oder Blau, ohne Helligkeit. Die DPI-Taste wirkt solange nicht.",
+        "Wireless, the mouse only shows red, yellow, green, cyan or blue, without brightness. The DPI button has no effect meanwhile.",
+    ),
+    file: "led-mouse",
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Mode {
@@ -109,7 +125,7 @@ impl Led {
         let base = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::home_dir().map(|h| h.join(".config")))
-            .ok_or("kein Konfigurationsverzeichnis")?;
+            .ok_or("no configuration directory")?;
         Ok(base.join(env!("CARGO_PKG_NAME")).join(info.file))
     }
 
@@ -168,7 +184,7 @@ pub fn run(info: Info, mut light: impl Light, commands: Receiver<Command>, sende
                 let error = light.refresh(color).err();
                 if error != last_error {
                     if let Some(e) = &error {
-                        eprintln!("{}: {e}", info.title);
+                        eprintln!("{}: {e}", info.file);
                     }
                     last_error = error;
                 }
@@ -185,14 +201,14 @@ pub fn run(info: Info, mut light: impl Light, commands: Receiver<Command>, sende
                 if !open {
                     match open_editor(&info, led, sender.clone()) {
                         Ok(child) => editor = Some(child),
-                        Err(e) => eprintln!("{}: {e}", info.title),
+                        Err(e) => eprintln!("{}: {e}", info.file),
                     }
                 }
             }
             Ok(Command::Edited(line)) => match Led::from_line(&line) {
                 Some(new) => led = new,
                 // Qt's own messages
-                None => eprintln!("{}: {line}", info.title),
+                None => eprintln!("{}: {line}", info.file),
             },
             // Not on every change, a slider sends dozens
             Ok(Command::EditorClosed) => save(&info, led),
@@ -214,13 +230,13 @@ pub fn run(info: Info, mut light: impl Light, commands: Receiver<Command>, sende
 
 fn save(info: &Info, led: Led) {
     if let Err(e) = led.save(info) {
-        eprintln!("{}: {e}", info.title);
+        eprintln!("{}: {e}", info.file);
     }
 }
 
 /// Opens the editor window; its changes arrive as commands.
 fn open_editor(info: &Info, led: Led, commands: Sender<Command>) -> Result<Child, String> {
-    let base = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR nicht gesetzt")?;
+    let base = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?;
     let file = PathBuf::from(base).join(env!("CARGO_PKG_NAME")).join("led_editor.qml");
     fs::write(&file, EDITOR).map_err(|e| format!("{}: {e}", file.display()))?;
 
@@ -228,7 +244,7 @@ fn open_editor(info: &Info, led: Led, commands: Sender<Command>) -> Result<Child
         .arg(&file)
         .arg("--")
         .args(led.to_line().split(' '))
-        .arg(info.title)
+        .args([info.title(), tr(info.hint.0, info.hint.1), if text::german() { "de" } else { "en" }])
         // Otherwise Qt logs to the journal when there is no terminal
         .env("QT_FORCE_STDERR_LOGGING", "1")
         .env("QT_MESSAGE_PATTERN", "%{message}")
@@ -236,7 +252,7 @@ fn open_editor(info: &Info, led: Led, commands: Sender<Command>) -> Result<Child
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("qml6: {e}"))?;
-    let output = child.stderr.take().ok_or("keine Ausgabe von qml6")?;
+    let output = child.stderr.take().ok_or("no output from qml6")?;
     std::thread::spawn(move || {
         for line in BufReader::new(output).lines().map_while(Result::ok) {
             let _ = commands.send(Command::Edited(line));

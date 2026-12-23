@@ -45,13 +45,13 @@ impl Dongle {
         // sequence; the lock is released when the file is closed.
         // SAFETY: valid open fd
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(format!("Sperre: {}", std::io::Error::last_os_error()));
+            return Err(format!("lock: {}", std::io::Error::last_os_error()));
         }
         Ok(Self { file })
     }
 
     fn send(&mut self, frame: &[u8; REPORT_SIZE]) -> Result<(), String> {
-        self.file.write_all(frame).map_err(|e| format!("Schreiben: {e}"))
+        self.file.write_all(frame).map_err(|e| format!("write: {e}"))
     }
 
     fn set_remote(&mut self, on: bool) -> Result<(), String> {
@@ -107,12 +107,12 @@ impl Dongle {
             return Ok(0);
         }
         if pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
-            return Err("Dongle getrennt".into());
+            return Err("dongle disconnected".into());
         }
         // SAFETY: buf is valid for buf.len() bytes
         let n = unsafe { libc::read(self.file.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
         if n < 0 {
-            return Err(format!("Lesen: {}", std::io::Error::last_os_error()));
+            return Err(format!("read: {}", std::io::Error::last_os_error()));
         }
         Ok(n as usize)
     }

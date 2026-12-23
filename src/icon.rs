@@ -55,7 +55,7 @@ pub struct IconWriter {
 
 impl IconWriter {
     pub fn new() -> Result<Self, String> {
-        let base = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR nicht gesetzt")?;
+        let base = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?;
         let dir = PathBuf::from(base).join(env!("CARGO_PKG_NAME"));
         fs::DirBuilder::new()
             .recursive(true)
