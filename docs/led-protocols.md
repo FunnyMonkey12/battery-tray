@@ -31,8 +31,8 @@ Commands are 90-byte feature reports with report number 0:
 
 | Byte | Content |
 |---|---|
-| 0 | Status, 0 in requests. In answers: 1 busy, 2 OK, 3 error, 5 not supported |
-| 1 | Transaction id, `1F` |
+| 0 | Status, 0 in requests. In answers: 1 busy, 2 OK, 3 error, 4 no device, 5 not supported |
+| 1 | Transaction id, `1F`; `FF` for the dongle alone, see below |
 | 5 | Number of arguments |
 | 6, 7 | Class, command |
 | 8 … | Arguments |
@@ -56,13 +56,20 @@ flickers visibly. The app therefore mixes in sixths.
 
 USB `1532:00C1`, interface 0. What it does with `FE/33` depends on its firmware:
 
-- **1.11** (tried) passes it on to the mouse, like the other commands here. That
-  takes about 10 ms each, or 6 ms at a polling rate of 2000 or 4000 Hz. Sent
+- **1.11** (tried) switches its own LED and also passes the command on to the mouse,
+  like the other commands here. That takes about 10 ms each, or 6 ms at a polling rate of 2000 or 4000 Hz. Sent
   faster, commands get lost. Two colors in turn look steady at 2000 Hz if each
   command waits for the answer to the last one; longer patterns flicker.
 - **1.14** (only read) handles it itself and switches the LED of the dongle.
 
 Class `04` reaches the mouse in both.
+
+With transaction id `FF`, which stands for a device that is not paired, 1.11 carries
+out `00/04` and `FE/33` on the dongle only, and the mouse is left alone. The answer
+has status 4 because there is nobody to pass the command on to; that means it worked.
+Status 3 means that the dongle is not in test mode. It takes about 630 commands per
+second, so all colors can be mixed as on the cable. The colors only show if the
+display below is 1 or 3; with 2, the battery level stays on.
 
 The polling rate is `00/40 <storage> <rate>`, read with `00/C0`: `10` is 500 Hz, `08`
 1000 Hz, `04` 2000 Hz, `02` 4000 Hz. Storage `00` is RAM.

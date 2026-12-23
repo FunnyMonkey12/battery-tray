@@ -161,6 +161,7 @@ struct BatteryTray {
     menu_opened: Sender<()>,
     controller_led: Sender<led::Command>,
     mouse_led: Sender<led::Command>,
+    dongle_led: Sender<led::Command>,
 }
 
 impl BatteryTray {
@@ -198,13 +199,22 @@ impl BatteryTray {
                     eprintln!("led-dongle: {e}");
                 }
             }),
-            options: displays.map(|(de, en)| RadioItem { label: tr(de, en).into(), ..Default::default() }).into(),
+            options: displays.map(|(de, en)| RadioItem {
+                    label: tr(de, en).into(),
+                    // Would hide the color or be hidden by it
+                    enabled: !led_mouse::dongle_shows_color(),
+                    ..Default::default()
+                }).into(),
         };
         Some(
             SubMenu {
                 label: tr("Empfänger-LED", "Dongle LED").into(),
                 icon_name: "color-management".into(),
-                submenu: vec![group.into()],
+                submenu: vec![
+                    group.into(),
+                    ksni::MenuItem::Separator,
+                    led_item(led::DONGLE, None, |t| &t.dongle_led),
+                ],
                 ..Default::default()
             }
             .into(),
@@ -365,6 +375,7 @@ fn main() {
     // The editor file goes to the directory created above
     let controller = start_led(led::CONTROLLER, led_steam::Pads::default());
     let mouse = start_led(led::MOUSE, led_mouse::Mouse::default());
+    let dongle = start_led(led::DONGLE, led_mouse::Dongle::default());
     let tray = BatteryTray {
         devices: Vec::new(),
         icon_dir: icons.dir(),
@@ -372,8 +383,9 @@ fn main() {
         menu_opened,
         controller_led: controller.0.clone(),
         mouse_led: mouse.0.clone(),
+        dongle_led: dongle.0.clone(),
     };
-    quit_on_signal(signals, vec![controller, mouse]);
+    quit_on_signal(signals, vec![controller, mouse, dongle]);
     let handle = match tray.spawn() {
         Ok(h) => h,
         Err(e) => {

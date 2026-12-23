@@ -1,9 +1,9 @@
-//! LED of the Razer Viper V3 Pro.
+//! LEDs of the Razer Viper V3 Pro and its dongle.
 //!
-//! The mouse has no LED command, but there are two ways around that. Read from
+//! Neither has an LED command, but there are two ways around that. Read from
 //! Razer's firmware 1.14, see docs/led-protocols.md; class/command [arguments]:
 //!
-//! Factory test, used on the cable:
+//! Factory test, used on the cable and for the dongle:
 //!   00/84             read the device mode
 //!   00/04 [m 0]       set it: 0 normal, 2 factory test, 3 driver
 //!                     (1 is the bootloader and must never be sent)
@@ -23,7 +23,9 @@
 //!                     active one for 3 seconds
 //! All stages get the current DPI, so choosing one only changes the color.
 //!
-//! The dongle has an LED with three displays: 07/90 reads, 07/10 sets which.
+//! The dongle carries out the factory test itself if the command is addressed to
+//! its second, unused slot. It has three displays of its own, 07/90 reads and
+//! 07/10 sets which. The battery level hides the color.
 //!
 //! Except for that one, everything is only written to RAM.
 
@@ -34,6 +36,7 @@ use std::io;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::PoisonError;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -44,6 +47,10 @@ const REPLY_TIMEOUT: Duration = Duration::from_millis(500);
 const REPLY_INTERVAL: Duration = Duration::from_micros(500);
 const STATUS_BUSY: u8 = 1;
 const STATUS_OK: u8 = 2;
+const STATUS_NO_DEVICE: u8 = 4;
+// Transaction ids; the highest bit selects the slot of the dongle
+const TO_MOUSE: u8 = 0x1f;
+const TO_DONGLE: u8 = 0xff;
 // Between two changes of the color
 const FRAME_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -125,10 +132,10 @@ fn equal_stages(active: usize, dpi: [u8; 4]) -> [u8; STAGES_LEN] {
     args
 }
 
-fn request(class: u8, command: u8, args: &[u8]) -> [u8; 91] {
+fn request(id: u8, class: u8, command: u8, args: &[u8]) -> [u8; 91] {
     // Report number 0, then the 90 bytes of Razer's protocol
     let mut report = [0u8; 91];
-    report[2] = 0x1f;
+    report[2] = id;
     report[6..9].copy_from_slice(&[args.len() as u8, class, command]);
     report[9..9 + args.len()].copy_from_slice(args);
     report[89] = checksum(&report);
@@ -144,25 +151,42 @@ struct Reply {
     args: [u8; STAGES_LEN],
 }
 
-struct Link(File);
+struct Link {
+    file: File,
+    /// `TO_MOUSE` or `TO_DONGLE`
+    id: u8,
+}
 
 impl Link {
+    fn open(path: &Path, id: u8) -> io::Result<Self> {
+        Ok(Self { file: hidraw::open(path)?, id })
+    }
+
+    /// The dongle does its part, then finds nobody to pass the command on to.
+    fn done(&self, reply: &Reply) -> bool {
+        reply.status == if self.id == TO_DONGLE { STATUS_NO_DEVICE } else { STATUS_OK }
+    }
+
     fn send(&self, class: u8, command: u8, args: &[u8]) -> io::Result<()> {
+        self.send_as(self.id, class, command, args)
+    }
+
+    fn send_as(&self, id: u8, class: u8, command: u8, args: &[u8]) -> io::Result<()> {
         // The battery is asked for over the same channel
         let _lock = razer::CHANNEL.lock().unwrap_or_else(PoisonError::into_inner);
-        hidraw::set_feature(&self.0, &mut request(class, command, args))
+        hidraw::set_feature(&self.file, &mut request(id, class, command, args))
     }
 
     /// Sends a command and waits for the answer. Fails if the device is gone; a
     /// sleeping mouse only gives another status.
     fn ask(&self, class: u8, command: u8, args: &[u8]) -> io::Result<Reply> {
         let _lock = razer::CHANNEL.lock().unwrap_or_else(PoisonError::into_inner);
-        hidraw::set_feature(&self.0, &mut request(class, command, args))?;
+        hidraw::set_feature(&self.file, &mut request(self.id, class, command, args))?;
         let started = Instant::now();
         while started.elapsed() < REPLY_TIMEOUT {
             sleep(REPLY_INTERVAL);
             let mut reply = [0u8; 91];
-            hidraw::get_feature(&self.0, &mut reply)?;
+            hidraw::get_feature(&self.file, &mut reply)?;
             // Other programs may have asked for something else in between
             if reply[1] > STATUS_BUSY && reply[7..9] == [class, command] && reply[89] == checksum(&reply) {
                 let mut args = [0; STAGES_LEN];
@@ -175,13 +199,13 @@ impl Link {
 
     /// Whether the mouse confirmed it. Its dongle changes its own mode in any case.
     fn set_mode(&self, mode: Mode) -> io::Result<bool> {
-        Ok(self.ask(0x00, 0x04, &[mode as u8, 0])?.status == STATUS_OK)
+        Ok(self.done(&self.ask(0x00, 0x04, &[mode as u8, 0])?))
     }
 
     /// Whether the LED was switched, which only works in the factory test.
     fn light(&self, state: usize) -> io::Result<bool> {
         let [r, g, b] = STATES[state];
-        Ok(self.ask(0xfe, 0x33, &[0, r, g, b])?.status == STATUS_OK)
+        Ok(self.done(&self.ask(0xfe, 0x33, &[0, r, g, b])?))
     }
 }
 
@@ -198,16 +222,27 @@ fn node(hid_id: &str) -> Result<Option<PathBuf>, String> {
 pub const DONGLE_DISPLAYS: [(&str, &str); 3] =
     [("Verbindung", "Connection"), ("Akkustand", "Battery level"), ("Akkuwarnung", "Battery warning")];
 
+/// Index in `STATES` of what the dongle shows as part of a color, or `NO_COLOR`.
+static DONGLE_STATE: AtomicUsize = AtomicUsize::new(NO_COLOR);
+const NO_COLOR: usize = usize::MAX;
+
+pub fn dongle_shows_color() -> bool {
+    DONGLE_STATE.load(Ordering::Relaxed) != NO_COLOR
+}
+
+const CONNECTION: u8 = 1;
+const BATTERY_LEVEL: u8 = 2;
+
 /// The number of the current display; `None` without a dongle or access to it.
 pub fn dongle_display() -> Option<u8> {
-    let reply = Link(hidraw::open(&node(DONGLE).ok()??).ok()?).ask(0x07, 0x90, &[0]).ok()?;
+    let reply = Link::open(&node(DONGLE).ok()??, TO_MOUSE).ok()?.ask(0x07, 0x90, &[0]).ok()?;
     (reply.status == STATUS_OK).then_some(reply.args[0])
 }
 
 /// The dongle stores this permanently, so only on request.
 pub fn set_dongle_display(display: u8) -> Result<(), String> {
     let path = node(DONGLE)?.ok_or("dongle not connected")?;
-    let link = Link(hidraw::open(&path).map_err(|e| e.to_string())?);
+    let link = Link::open(&path, TO_MOUSE).map_err(|e| e.to_string())?;
     let status = link.ask(0x07, 0x10, &[display]).map_err(|e| e.to_string())?.status;
     if status == STATUS_OK { Ok(()) } else { Err(format!("display rejected (status {status})")) }
 }
@@ -223,8 +258,8 @@ struct Active {
 }
 
 impl Active {
-    fn start(path: &Path, first: usize) -> Result<Self, String> {
-        let link = Link(hidraw::open(path).map_err(|e| e.to_string())?);
+    fn start(path: &Path, id: u8, first: usize) -> Result<Self, String> {
+        let link = Link::open(path, id).map_err(|e| e.to_string())?;
         let mode = link.ask(0x00, 0x84, &[0, 0]).map_err(|e| e.to_string())?;
         let driver = mode.status == STATUS_OK && mode.args[0] == Mode::Driver as u8;
         let active = Self { link, before: if driver { Mode::Driver } else { Mode::Normal } };
@@ -251,16 +286,22 @@ impl Active {
     }
 }
 
-/// The LED of the mouse on its cable.
+/// Mixes colors for a device in the factory test.
 #[derive(Default)]
-struct TestLed {
-    active: Option<Active>,
+struct Mixer {
     counts: [i32; 5],
     /// How far each state is behind its share
     owed: [i32; 5],
 }
 
-impl TestLed {
+/// The LED of the mouse on its cable.
+#[derive(Default)]
+struct TestLed {
+    active: Option<Active>,
+    mixer: Mixer,
+}
+
+impl Mixer {
     fn next_state(&mut self, color: [u8; 3]) -> usize {
         let counts = pattern(color);
         if counts != self.counts {
@@ -274,11 +315,22 @@ impl TestLed {
         self.owed[next] -= PATTERN;
         next
     }
+
+    /// Time until the next state; sending one takes long enough as a pace.
+    fn pause(&self, animated: bool) -> Duration {
+        if !self.counts.contains(&PATTERN) {
+            Duration::ZERO
+        } else if animated {
+            FRAME_INTERVAL
+        } else {
+            REFRESH_INTERVAL
+        }
+    }
 }
 
 impl Light for TestLed {
     fn refresh(&mut self, color: [u8; 3]) -> Result<(), String> {
-        let next = self.next_state(color);
+        let next = self.mixer.next_state(color);
         // E.g. switched off and on again
         if self.active.as_ref().is_some_and(|a| !matches!(a.link.light(next), Ok(true))) {
             self.active = None;
@@ -286,13 +338,13 @@ impl Light for TestLed {
         if self.active.is_none()
             && let Some(path) = node(CABLE)?
         {
-            self.active = Some(Active::start(&path, next).map_err(|e| format!("{}: {e}", path.display()))?);
+            self.active = Some(Active::start(&path, TO_MOUSE, next).map_err(|e| format!("{}: {e}", path.display()))?);
         }
         Ok(())
     }
 
     fn show(&mut self, color: [u8; 3]) {
-        let [r, g, b] = STATES[self.next_state(color)];
+        let [r, g, b] = STATES[self.mixer.next_state(color)];
         // Unplugged; the next refresh looks for it again
         if self.active.as_ref().is_some_and(|a| a.link.send(0xfe, 0x33, &[0, r, g, b]).is_err()) {
             self.active = None;
@@ -300,16 +352,7 @@ impl Light for TestLed {
     }
 
     fn pause(&self, animated: bool) -> Duration {
-        if self.active.is_none() {
-            REFRESH_INTERVAL
-        } else if !self.counts.contains(&PATTERN) {
-            // Mixed color; sending takes 3 ms, that is the pace
-            Duration::ZERO
-        } else if animated {
-            FRAME_INTERVAL
-        } else {
-            REFRESH_INTERVAL
-        }
+        if self.active.is_some() { self.mixer.pause(animated) } else { REFRESH_INTERVAL }
     }
 
     fn release(&mut self) {
@@ -378,10 +421,11 @@ impl WirelessLed {
     }
 
     fn end_test(&mut self) {
+        // First, as the mouse then takes over the mode of the dongle again
+        self.end_fast_rate();
         if let Some(test) = self.test.take() {
             test.stop();
         }
-        self.end_fast_rate();
     }
 
     fn start_fast_rate(&mut self) -> io::Result<()> {
@@ -429,9 +473,16 @@ impl WirelessLed {
             }
             None => {
                 if let Some(path) = node(DONGLE)? {
-                    self.test = Some(Active::start(&path, state)?);
+                    self.test = Some(Active::start(&path, TO_MOUSE, state)?);
                 }
             }
+        }
+        // The dongle showed it as well. With magenta there is no time to correct that.
+        if let Some(state) = STATES.get(DONGLE_STATE.load(Ordering::Relaxed))
+            && color != MAGENTA
+            && let Some(link) = &self.link
+        {
+            let _ = link.send_as(TO_DONGLE, 0xfe, 0x33, &[&[0], &state[..]].concat());
         }
         Ok(())
     }
@@ -442,7 +493,7 @@ impl Light for WirelessLed {
         if self.link.is_none()
             && let Some(path) = node(DONGLE)?
         {
-            self.link = Some(Link(hidraw::open(&path).map_err(|e| format!("{}: {e}", path.display()))?));
+            self.link = Some(Link::open(&path, TO_MOUSE).map_err(|e| format!("{}: {e}", path.display()))?);
         }
         self.show(color);
         Ok(())
@@ -538,6 +589,74 @@ impl Light for Mouse {
     }
 }
 
+/// The LED of the dongle.
+#[derive(Default)]
+pub struct Dongle {
+    active: Option<Active>,
+    mixer: Mixer,
+    /// Display to go back to
+    display: Option<u8>,
+}
+
+impl Light for Dongle {
+    fn refresh(&mut self, color: [u8; 3]) -> Result<(), String> {
+        self.show(color);
+        if self.active.is_none()
+            && let Some(path) = node(DONGLE)?
+        {
+            let display = dongle_display().ok_or("the dongle does not answer")?;
+            if display == BATTERY_LEVEL {
+                set_dongle_display(CONNECTION)?;
+            }
+            self.display.get_or_insert(display);
+            let next = self.mixer.next_state(color);
+            let active = Active::start(&path, TO_DONGLE, next).map_err(|e| format!("{}: {e}", path.display()))?;
+            self.active = Some(active);
+        }
+        Ok(())
+    }
+
+    fn show(&mut self, color: [u8; 3]) {
+        let next = self.mixer.next_state(color);
+        let Some(link) = self.active.as_ref().map(|a| &a.link) else { return };
+        DONGLE_STATE.store(next, Ordering::Relaxed);
+        let shown = link.light(next).and_then(|shown| {
+            // The mode was changed together with that of the mouse
+            Ok(shown || link.set_mode(Mode::FactoryTest)? && link.light(next)?)
+        });
+        if !matches!(shown, Ok(true)) {
+            self.active = None;
+        }
+    }
+
+    fn pause(&self, animated: bool) -> Duration {
+        if self.active.is_some() { self.mixer.pause(animated) } else { REFRESH_INTERVAL }
+    }
+
+    fn release(&mut self) {
+        DONGLE_STATE.store(NO_COLOR, Ordering::Relaxed);
+        if let Some(active) = self.active.take() {
+            // The mouse takes over the mode of the dongle when it reconnects. If
+            // it does not answer now, it will do so later.
+            if let Ok(Some(path)) = node(DONGLE)
+                && let Ok(link) = Link::open(&path, TO_MOUSE)
+            {
+                let _ = (0..3).any(|_| link.set_mode(Mode::Normal).unwrap_or(false));
+            }
+            active.stop();
+        }
+        // Setting the same display again does nothing, but another one redraws
+        if let Some(display) = self.display.take() {
+            let other = if display == BATTERY_LEVEL { None } else { Some(BATTERY_LEVEL) };
+            for display in other.into_iter().chain([display]) {
+                if let Err(e) = set_dongle_display(display) {
+                    eprintln!("led-dongle: {e}");
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -561,7 +680,7 @@ mod tests {
 
     #[test]
     fn states_are_spread_evenly() {
-        let mut led = TestLed::default();
+        let mut led = Mixer::default();
         let states: Vec<usize> = (0..12).map(|_| led.next_state([100, 100, 0])).collect();
         assert_eq!(states, [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1]);
     }
@@ -579,7 +698,7 @@ mod tests {
 
     #[test]
     fn requests() {
-        let report = request(0xfe, 0x33, &[0, 0xff, 0, 0]);
+        let report = request(TO_MOUSE, 0xfe, 0x33, &[0, 0xff, 0, 0]);
         assert_eq!(report[..13], [0, 0, 0x1f, 0, 0, 0, 4, 0xfe, 0x33, 0, 0xff, 0, 0]);
         assert_eq!(report[89], 4 ^ 0xfe ^ 0x33 ^ 0xff);
 

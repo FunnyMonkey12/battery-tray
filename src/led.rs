@@ -44,6 +44,8 @@ impl Info {
 }
 
 pub const CONTROLLER: Info = Info { title: ("Controller-LED", "Controller LED"), hint: ("", ""), file: "led" };
+pub const DONGLE: Info =
+    Info { title: ("Empfänger-LED", "Dongle LED"), hint: ("", ""), file: "led-dongle" };
 pub const MOUSE: Info = Info {
     title: ("Maus-LED", "Mouse LED"),
     hint: (

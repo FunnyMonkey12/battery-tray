@@ -17,7 +17,8 @@ The app is in German if your system is, otherwise in English.
 | Device | Battery | LED |
 |---|---|---|
 | Steam Controller (2026), Puck or cable | yes | while Steam is running |
-| Razer Viper V3 Pro | through OpenRazer | yes, seven fixed colors when wireless; experimental. Dongle: choose between connection, battery level and battery warning |
+| Razer Viper V3 Pro | through OpenRazer | yes, seven fixed colors when wireless; experimental |
+| Dongle of the Viper V3 Pro | – | yes; experimental. Without a color it shows connection, battery level or battery warning |
 | Razer BlackShark V2 Pro (2.4 GHz dongle `1532:0555`) | yes | no |
 | Other devices supported by [OpenRazer](https://openrazer.github.io/) | if the driver reports a battery | no |
 | Anything UPower knows, e.g. Bluetooth headphones | yes | no |
@@ -65,8 +66,13 @@ sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=hidraw
     and raises the polling rate to 2000 Hz while it is shown.
   - Your DPI stages and polling rate come back when you return to the status
     display or quit. After a crash, turn the mouse off and on.
-- Only the choice for the dongle is stored in the device, nothing else. On exit, the LEDs go back
-  to their normal behavior.
+- **Viper V3 Pro dongle:** any color, mixed by fast switching like on the cable, and
+  independent of the mouse. Only magenta on the mouse also tints the dongle.
+  Tried with firmware 1.11.
+- The dongle stores what it shows without a color (connection, battery level or
+  battery warning). While a color is shown, battery level is switched to
+  connection; after a crash, choose it again in the menu. Nothing else is stored
+  in the devices. On exit, the LEDs go back to their normal behavior.
 - The LED commands are undocumented and were found by reading the firmware. They
   may stop working after an update. Use them at your own risk.
 
