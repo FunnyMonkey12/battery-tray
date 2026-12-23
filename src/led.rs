@@ -7,6 +7,7 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command as Process, Stdio};
+use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -27,33 +28,29 @@ pub trait Light {
     fn release(&mut self);
 }
 
-/// What tells the LEDs apart. Texts are German and English.
+/// What tells the LEDs apart.
 #[derive(Clone, Copy)]
 pub struct Info {
+    /// German and English
     title: (&'static str, &'static str),
-    /// Shown in the editor
-    hint: (&'static str, &'static str),
-    /// Settings file
+    /// Settings file, also the name in the editor's output
     file: &'static str,
 }
 
-impl Info {
-    pub fn title(&self) -> &'static str {
-        tr(self.title.0, self.title.1)
-    }
+pub const CONTROLLER: Info = Info { title: ("Controller", "Controller"), file: "led" };
+pub const MOUSE: Info = Info { title: ("Maus", "Mouse"), file: "led-mouse" };
+pub const DONGLE: Info = Info { title: ("Empfänger", "Dongle"), file: "led-dongle" };
+
+/// An LED offered in the editor.
+pub struct Entry {
+    pub info: Info,
+    /// Shown below the settings
+    pub hint: &'static str,
+    pub commands: Sender<Command>,
 }
 
-pub const CONTROLLER: Info = Info { title: ("Controller-LED", "Controller LED"), hint: ("", ""), file: "led" };
-pub const DONGLE: Info =
-    Info { title: ("Empfänger-LED", "Dongle LED"), hint: ("", ""), file: "led-dongle" };
-pub const MOUSE: Info = Info {
-    title: ("Maus-LED", "Mouse LED"),
-    hint: (
-        "Über Funk zeigt die Maus nur Rot, Gelb, Grün, Cyan, Blau, Lila oder Weiß, ohne Helligkeit. Die DPI-Taste wirkt nur bei Lila und Weiß.",
-        "Wireless, the mouse only shows red, yellow, green, cyan, blue, magenta or white, without brightness. The DPI button only works with magenta and white.",
-    ),
-    file: "led-mouse",
-};
+/// The editor window, if it was opened
+static WINDOW: Mutex<Option<Child>> = Mutex::new(None);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Mode {
@@ -86,8 +83,7 @@ impl Default for Led {
 }
 
 pub enum Command {
-    OpenEditor,
-    /// Line from the editor
+    /// Settings from the editor
     Edited(String),
     EditorClosed,
     Quit,
@@ -164,10 +160,10 @@ fn rainbow(turn: f32) -> [u8; 3] {
     })
 }
 
-/// Runs until the tray quits. `sender` feeds `commands`, the editor uses it.
-pub fn run(info: Info, mut light: impl Light, commands: Receiver<Command>, sender: Sender<Command>) {
+/// Runs until the tray quits.
+pub fn run(info: Info, mut light: impl Light, commands: Receiver<Command>) {
     let mut led = Led::load(&info);
-    let mut editor: Option<Child> = None;
+    let mut unsaved = false;
     // Added up per frame, so changing the speed does not make the color jump
     let mut turn = 0.0;
     let mut last_frame = Instant::now();
@@ -198,27 +194,22 @@ pub fn run(info: Info, mut light: impl Light, commands: Receiver<Command>, sende
         };
 
         match command {
-            Ok(Command::OpenEditor) => {
-                let open = editor.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
-                if !open {
-                    match open_editor(&info, led, sender.clone()) {
-                        Ok(child) => editor = Some(child),
-                        Err(e) => eprintln!("{}: {e}", info.file),
-                    }
-                }
-            }
             Ok(Command::Edited(line)) => match Led::from_line(&line) {
-                Some(new) => led = new,
-                // Qt's own messages
-                None => eprintln!("{}: {line}", info.file),
+                Some(new) => {
+                    led = new;
+                    unsaved = true;
+                }
+                None => eprintln!("{}: invalid settings: {line}", info.file),
             },
             // Not on every change, a slider sends dozens
-            Ok(Command::EditorClosed) => save(&info, led),
+            Ok(Command::EditorClosed) => {
+                if unsaved {
+                    save(&info, led);
+                    unsaved = false;
+                }
+            }
             Ok(Command::Quit) => {
-                if let Some(mut child) = editor
-                    && matches!(child.try_wait(), Ok(None))
-                {
-                    let _ = child.kill();
+                if unsaved {
                     save(&info, led);
                 }
                 light.release();
@@ -236,17 +227,22 @@ fn save(info: &Info, led: Led) {
     }
 }
 
-/// Opens the editor window; its changes arrive as commands.
-fn open_editor(info: &Info, led: Led, commands: Sender<Command>) -> Result<Child, String> {
+/// Opens the editor window unless it is open; its changes go to the entries.
+pub fn open_editor(entries: &[Entry]) -> Result<(), String> {
+    let mut window = WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+    if window.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))) {
+        return Ok(());
+    }
     let base = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?;
     let file = PathBuf::from(base).join(env!("CARGO_PKG_NAME")).join("led_editor.qml");
     fs::write(&file, EDITOR).map_err(|e| format!("{}: {e}", file.display()))?;
 
-    let mut child = Process::new("qml6")
-        .arg(&file)
-        .arg("--")
-        .args(led.to_line().split(' '))
-        .args([info.title(), tr(info.hint.0, info.hint.1), if text::german() { "de" } else { "en" }])
+    let mut command = Process::new("qml6");
+    command.arg(&file).args(["--", if text::german() { "de" } else { "en" }]);
+    for Entry { info, hint, .. } in entries {
+        command.args([info.file, &Led::load(info).to_line(), tr(info.title.0, info.title.1), hint]);
+    }
+    let mut child = command
         // Otherwise Qt logs to the journal when there is no terminal
         .env("QT_FORCE_STDERR_LOGGING", "1")
         .env("QT_MESSAGE_PATTERN", "%{message}")
@@ -255,13 +251,35 @@ fn open_editor(info: &Info, led: Led, commands: Sender<Command>) -> Result<Child
         .spawn()
         .map_err(|e| format!("qml6: {e}"))?;
     let output = child.stderr.take().ok_or("no output from qml6")?;
+    *window = Some(child);
+
+    let leds: Vec<_> = entries.iter().map(|e| (e.info.file, e.commands.clone())).collect();
     std::thread::spawn(move || {
         for line in BufReader::new(output).lines().map_while(Result::ok) {
-            let _ = commands.send(Command::Edited(line));
+            let target = line.split_once(' ').and_then(|(file, settings)| {
+                Some((&leds.iter().find(|l| l.0 == file)?.1, settings))
+            });
+            match target {
+                Some((commands, settings)) => {
+                    let _ = commands.send(Command::Edited(settings.into()));
+                }
+                // Qt's own messages
+                None => eprintln!("LED editor: {line}"),
+            }
         }
-        let _ = commands.send(Command::EditorClosed);
+        for (_, commands) in leds {
+            let _ = commands.send(Command::EditorClosed);
+        }
     });
-    Ok(child)
+    Ok(())
+}
+
+pub fn close_editor() {
+    if let Some(mut child) = WINDOW.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        // Fails if the user has already closed it
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }
 
 #[cfg(test)]

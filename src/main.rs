@@ -154,8 +154,29 @@ fn all_devices(sources: &[Source]) -> Vec<Device> {
     sources.iter().flat_map(|s| s.devices.iter().cloned()).collect()
 }
 
+/// Which LEDs there are. Read in the main loop, as asking the devices would
+/// delay the menu.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Leds {
+    controller: bool,
+    /// `false` if the udev rule is missing
+    mouse: Option<bool>,
+    /// What the dongle shows without a color
+    dongle: Option<u8>,
+}
+
+impl Leds {
+    /// Asks the dongle again only if wanted, that may use the radio link.
+    fn read(&self, live: bool) -> Self {
+        let mouse = led_mouse::accessible();
+        let known = self.dongle.filter(|_| !live && led_mouse::dongle_connected());
+        Self { controller: steam::connected(), mouse, dongle: known.or_else(led_mouse::dongle_display) }
+    }
+}
+
 struct BatteryTray {
     devices: Vec<Device>,
+    leds: Leds,
     icon_dir: String,
     icon_name: String,
     menu_opened: Sender<()>,
@@ -172,71 +193,60 @@ impl BatteryTray {
         self.devices.iter().map(Device::text).collect()
     }
 
-    /// Only there while a Steam Controller is.
-    fn controller_led_item(&self) -> Option<ksni::MenuItem<Self>> {
-        let mut controllers = self.devices.iter().filter(|d| d.name == steam::NAME).peekable();
-        controllers.peek()?;
-        // Without Steam the battery comes from UPower and the LED is off limits
-        let missing = (!controllers.any(|d| d.id.starts_with("/dev/"))).then_some(tr("nur mit Steam", "needs Steam"));
-        Some(led_item(led::CONTROLLER, missing, |t| &t.controller_led))
-    }
-
-    /// Only there while a Viper V3 Pro is.
-    fn mouse_led_item(&self) -> Option<ksni::MenuItem<Self>> {
-        let missing = (!led_mouse::accessible()?).then_some(tr("udev-Regel fehlt", "udev rule missing"));
-        Some(led_item(led::MOUSE, missing, |t| &t.mouse_led))
-    }
-
-    /// Only there while the dongle of a Viper V3 Pro is.
-    fn dongle_led_item(&self) -> Option<ksni::MenuItem<Self>> {
-        let current = led_mouse::dongle_display()?;
-        let displays = led_mouse::DONGLE_DISPLAYS;
-        let group = RadioGroup {
-            // Nothing is checked for an unknown display
-            selected: usize::from(current).wrapping_sub(1),
-            select: Box::new(|_, index| {
-                if let Err(e) = led_mouse::set_dongle_display(index as u8 + 1) {
-                    eprintln!("led-dongle: {e}");
-                }
-            }),
-            options: displays.map(|(de, en)| RadioItem {
-                    label: tr(de, en).into(),
-                    // Would hide the color or be hidden by it
-                    enabled: !led_mouse::dongle_shows_color(),
-                    ..Default::default()
-                }).into(),
-        };
-        Some(
-            SubMenu {
-                label: tr("Empfänger-LED", "Dongle LED").into(),
-                icon_name: "color-management".into(),
-                submenu: vec![
-                    group.into(),
-                    ksni::MenuItem::Separator,
-                    led_item(led::DONGLE, None, |t| &t.dongle_led),
-                ],
-                ..Default::default()
-            }
-            .into(),
-        )
+    /// The LEDs of the connected devices.
+    fn led_entries(&self) -> Vec<led::Entry> {
+        let mut leds = Vec::new();
+        if self.leds.controller {
+            leds.push(led::Entry {
+                info: led::CONTROLLER,
+                hint: tr(
+                    "Wirkt nur, solange der Controller an ist und Steam läuft.",
+                    "Only works while the controller is on and Steam is running.",
+                ),
+                commands: self.controller_led.clone(),
+            });
+        }
+        if let Some(accessible) = self.leds.mouse {
+            let hint = if accessible {
+                tr(
+                    "Über Funk zeigt die Maus nur Rot, Gelb, Grün, Cyan, Blau, Lila oder Weiß, ohne Helligkeit. Die DPI-Taste wirkt nur bei Lila und Weiß.",
+                    "Wireless, the mouse only shows red, yellow, green, cyan, blue, magenta or white, without brightness. The DPI button only works with magenta and white.",
+                )
+            } else {
+                tr("Kein Zugriff: Die udev-Regel fehlt, siehe README.", "No access: the udev rule is missing, see the README.")
+            };
+            leds.push(led::Entry { info: led::MOUSE, hint, commands: self.mouse_led.clone() });
+        }
+        if self.leds.dongle.is_some() {
+            leds.push(led::Entry { info: led::DONGLE, hint: "", commands: self.dongle_led.clone() });
+        }
+        leds
     }
 }
 
-/// Opens the LED editor; disabled if something is `missing`.
-fn led_item(
-    info: led::Info,
-    missing: Option<&str>,
-    commands: fn(&BatteryTray) -> &Sender<led::Command>,
-) -> ksni::MenuItem<BatteryTray> {
-    StandardItem {
-        label: missing.map_or_else(|| format!("{}…", info.title()), |m| format!("{} ({m})", info.title())),
-        icon_name: "color-management".into(),
-        enabled: missing.is_none(),
-        activate: Box::new(move |t: &mut BatteryTray| {
-            if commands(t).send(led::Command::OpenEditor).is_err() {
-                eprintln!("{}: LED thread has ended", info.title());
+/// What the dongle of the Viper V3 Pro shows without a color.
+fn dongle_display_item(current: u8) -> ksni::MenuItem<BatteryTray> {
+    let group = RadioGroup {
+        // Nothing is checked for an unknown display
+        selected: usize::from(current).wrapping_sub(1),
+        select: Box::new(|t: &mut BatteryTray, index| {
+            let display = index as u8 + 1;
+            match led_mouse::set_dongle_display(display) {
+                Ok(()) => t.leds.dongle = Some(display),
+                Err(e) => eprintln!("led-dongle: {e}"),
             }
         }),
+        options: led_mouse::DONGLE_DISPLAYS.map(|(de, en)| RadioItem {
+            label: tr(de, en).into(),
+            // Would hide the color or be hidden by it
+            enabled: !led_mouse::dongle_shows_color(),
+            ..Default::default()
+        }).into(),
+    };
+    SubMenu {
+        label: tr("Empfänger-Anzeige", "Dongle display").into(),
+        icon_name: "network-wireless".into(),
+        submenu: vec![group.into()],
         ..Default::default()
     }
     .into()
@@ -285,9 +295,23 @@ impl ksni::Tray for BatteryTray {
             .map(|label| StandardItem { label, ..Default::default() }.into())
             .collect();
         items.push(ksni::MenuItem::Separator);
-        items.extend(self.controller_led_item());
-        items.extend(self.mouse_led_item());
-        items.extend(self.dongle_led_item());
+        let leds = self.led_entries();
+        if !leds.is_empty() {
+            items.push(
+                StandardItem {
+                    label: tr("LED-Editor…", "LED editor…").into(),
+                    icon_name: "color-management".into(),
+                    activate: Box::new(move |_| {
+                        if let Err(e) = led::open_editor(&leds) {
+                            eprintln!("LED editor: {e}");
+                        }
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
+        items.extend(self.leds.dongle.map(dongle_display_item));
         items.push(
             StandardItem {
                 label: tr("Beenden", "Quit").into(),
@@ -323,6 +347,7 @@ fn quit_on_signal(signals: libc::sigset_t, leds: Vec<(Sender<led::Command>, Join
         let mut signal = 0;
         // SAFETY: both pointers are valid
         let result = unsafe { libc::sigwait(&signals, &mut signal) };
+        led::close_editor();
         for (commands, _) in &leds {
             // Fails if the thread has already ended
             let _ = commands.send(led::Command::Quit);
@@ -336,8 +361,7 @@ fn quit_on_signal(signals: libc::sigset_t, leds: Vec<(Sender<led::Command>, Join
 
 fn start_led(info: led::Info, light: impl led::Light + Send + 'static) -> (Sender<led::Command>, JoinHandle<()>) {
     let (sender, commands) = mpsc::channel();
-    let editor_sender = sender.clone();
-    (sender, std::thread::spawn(move || led::run(info, light, commands, editor_sender)))
+    (sender, std::thread::spawn(move || led::run(info, light, commands)))
 }
 
 fn main() {
@@ -378,6 +402,7 @@ fn main() {
     let dongle = start_led(led::DONGLE, led_mouse::Dongle::default());
     let tray = BatteryTray {
         devices: Vec::new(),
+        leds: Leds::default(),
         icon_dir: icons.dir(),
         icon_name,
         menu_opened,
@@ -395,9 +420,15 @@ fn main() {
     };
 
     let mut shown = Vec::new();
+    let mut leds = Leds::default();
     let mut live_until = Instant::now();
     while !handle.is_closed() {
         let live = Instant::now() < live_until;
+        let new_leds = leds.read(live);
+        if new_leds != leds {
+            leds = new_leds;
+            handle.update(|t| t.leds = leds);
+        }
         for i in 0..sources.len() {
             if !live && Instant::now() < sources[i].due {
                 continue;

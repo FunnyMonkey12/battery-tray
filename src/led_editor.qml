@@ -1,5 +1,6 @@
-// LED editor, run by led.rs with `qml6 led_editor.qml -- <mode> <#rrggbb> <percent> <seconds> <title> <hint> <de|en>`.
-// Every change is logged as one line with the first four, so the tray can apply it live.
+// LED editor, run by led.rs with `qml6 led_editor.qml -- <de|en>` and for each LED
+// `<name> "<mode> <#rrggbb> <percent> <seconds>" <title> <hint>`.
+// Every change is logged as `<name> <settings>`, so the tray can apply it live.
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -8,12 +9,26 @@ import QtQuick.Templates as T
 ApplicationWindow {
     id: root
 
-    readonly property var initial: Qt.application.arguments.slice(-7)
-    readonly property color initialColor: initial[1]
-    property string mode: initial[0]
+    readonly property var args: Qt.application.arguments.slice(Qt.application.arguments.indexOf("--") + 1)
+    // Each with name, title, hint and the settings while another LED is selected
+    readonly property var leds: {
+        const list = [];
+        for (let i = 1; i + 3 < args.length; i += 4) {
+            const [mode, hex, percent, seconds] = args[i + 1].split(" ");
+            const color = Qt.color(hex);
+            list.push({
+                name: args[i], title: args[i + 2], hint: args[i + 3], mode: mode,
+                hue: Math.max(0, color.hsvHue), saturation: color.hsvSaturation, brightness: Number(percent),
+                speed: Math.log(Number(seconds) / 60) / Math.log(3 / 60)
+            });
+        }
+        return list;
+    }
+    property int current: 0
+    property string mode
     readonly property color chosen: Qt.hsva(hue.value, saturation.value, 1, 1)
 
-    title: initial[4]
+    title: tr("LED-Editor", "LED editor")
     visible: true
     width: 340
     height: minimumHeight
@@ -22,15 +37,37 @@ ApplicationWindow {
     maximumHeight: minimumHeight
 
     function tr(de, en) {
-        return initial[6] === "de" ? de : en;
+        return args[0] === "de" ? de : en;
     }
     function send() {
-        console.log(mode, chosen.toString(), Math.round(brightness.value), speed.seconds);
+        console.log(leds[current].name, mode, chosen.toString(), Math.round(brightness.value), speed.seconds);
     }
     function changed() {
         if (!throttle.running)
             throttle.start();
     }
+    function load() {
+        const led = leds[current];
+        mode = led.mode;
+        hue.value = led.hue;
+        saturation.value = led.saturation;
+        brightness.value = led.brightness;
+        speed.value = led.speed;
+    }
+    function select(index) {
+        // The last change still belongs to the old LED
+        if (throttle.running) {
+            throttle.stop();
+            send();
+        }
+        Object.assign(leds[current], {
+            mode: mode, hue: hue.value, saturation: saturation.value, brightness: brightness.value, speed: speed.value
+        });
+        current = index;
+        load();
+    }
+    Component.onCompleted: load()
+
     // Moving a color slider means wanting to see that color
     function colorMoved() {
         mode = "color";
@@ -83,6 +120,21 @@ ApplicationWindow {
         anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 }
         spacing: 6
 
+        TabBar {
+            visible: root.leds.length > 1
+            Layout.fillWidth: true
+            Layout.bottomMargin: 8
+            Repeater {
+                model: root.leds
+                TabButton {
+                    required property var modelData
+                    required property int index
+                    text: modelData.title
+                    onCheckedChanged: if (checked && index !== root.current) root.select(index)
+                }
+            }
+        }
+
         Repeater {
             model: [["status", root.tr("Statusanzeige (Standard)", "Status display (default)")], ["color", root.tr("Eigene Farbe", "Custom color")], ["rainbow", root.tr("Regenbogen", "Rainbow")]]
             RadioButton {
@@ -100,7 +152,6 @@ ApplicationWindow {
         Bar {
             id: hue
             Accessible.name: root.tr("Farbton", "Hue")
-            value: Math.max(0, root.initialColor.hsvHue)
             knob: Qt.hsva(value, 1, 1, 1)
             onMoved: root.colorMoved()
             gradient: Gradient {
@@ -119,7 +170,6 @@ ApplicationWindow {
         Bar {
             id: saturation
             Accessible.name: root.tr("Sättigung", "Saturation")
-            value: root.initialColor.hsvSaturation
             knob: root.chosen
             onMoved: root.colorMoved()
             gradient: Gradient {
@@ -138,7 +188,6 @@ ApplicationWindow {
             from: 1
             to: 100
             stepSize: 1
-            value: Number(root.initial[2])
             knob: Qt.hsva(0, 0, value / 100, 1)
             onMoved: root.changed()
             gradient: Gradient {
@@ -155,7 +204,6 @@ ApplicationWindow {
             readonly property int seconds: Math.round(60 * Math.pow(3 / 60, value))
             Accessible.name: root.tr("Regenbogen-Tempo", "Rainbow speed")
             enabled: root.mode === "rainbow"
-            value: Math.log(Number(root.initial[3]) / 60) / Math.log(3 / 60)
             knob: root.palette.highlight
             onMoved: root.changed()
             gradient: Gradient {
@@ -165,13 +213,24 @@ ApplicationWindow {
             }
         }
 
-        Label {
-            text: root.initial[5]
-            visible: text !== ""
-            wrapMode: Text.Wrap
-            opacity: 0.7
+        // As high as the longest hint, so the window keeps its size
+        Item {
+            implicitHeight: childrenRect.height
             Layout.fillWidth: true
             Layout.topMargin: 8
+            Repeater {
+                model: root.leds
+                Label {
+                    required property var modelData
+                    required property int index
+                    width: parent.width
+                    text: modelData.hint
+                    wrapMode: Text.Wrap
+                    // Invisible ones would not count for the height
+                    opacity: index === root.current ? 0.7 : 0
+                    Accessible.ignored: index !== root.current
+                }
+            }
         }
     }
 }

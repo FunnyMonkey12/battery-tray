@@ -6,8 +6,8 @@ Viper V3 Pro to any color, without custom firmware.
 
 - Devices appear and disappear on their own. The icon shows the lowest battery,
   and a bolt while anything is charging.
-- LED editor with color, brightness and a rainbow with adjustable speed. Changes
-  show on the device while you drag.
+- One LED editor for all devices, with color, brightness and a rainbow with
+  adjustable speed. Changes show on the device while you drag.
 - No daemon, no root, about 2000 lines of Rust.
 
 The app is in German if your system is, otherwise in English.

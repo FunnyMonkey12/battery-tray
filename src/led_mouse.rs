@@ -35,7 +35,6 @@ use std::fs::{self, File};
 use std::io;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
-use std::sync::PoisonError;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -173,14 +172,14 @@ impl Link {
 
     fn send_as(&self, id: u8, class: u8, command: u8, args: &[u8]) -> io::Result<()> {
         // The battery is asked for over the same channel
-        let _lock = razer::CHANNEL.lock().unwrap_or_else(PoisonError::into_inner);
+        let _lock = razer::channel();
         hidraw::set_feature(&self.file, &mut request(id, class, command, args))
     }
 
     /// Sends a command and waits for the answer. Fails if the device is gone; a
     /// sleeping mouse only gives another status.
     fn ask(&self, class: u8, command: u8, args: &[u8]) -> io::Result<Reply> {
-        let _lock = razer::CHANNEL.lock().unwrap_or_else(PoisonError::into_inner);
+        let _lock = razer::channel();
         hidraw::set_feature(&self.file, &mut request(self.id, class, command, args))?;
         let started = Instant::now();
         while started.elapsed() < REPLY_TIMEOUT {
@@ -232,6 +231,10 @@ pub fn dongle_shows_color() -> bool {
 
 const CONNECTION: u8 = 1;
 const BATTERY_LEVEL: u8 = 2;
+
+pub fn dongle_connected() -> bool {
+    node(DONGLE).is_ok_and(|path| path.is_some())
+}
 
 /// The number of the current display; `None` without a dongle or access to it.
 pub fn dongle_display() -> Option<u8> {

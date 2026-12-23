@@ -53,6 +53,11 @@ fn parse(report: &[u8]) -> Option<Battery> {
     }
 }
 
+/// Whether a Puck or a controller on the cable is there, also if it is off.
+pub fn connected() -> bool {
+    hidraw::find(&HID_IDS).is_ok_and(|paths| !paths.is_empty())
+}
+
 /// Nodes of all controller slots, if Steam has them open.
 pub fn nodes() -> Result<Vec<PathBuf>, String> {
     let mut paths = hidraw::find(&HID_IDS)?;
