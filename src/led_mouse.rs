@@ -11,7 +11,13 @@
 //! Other colors are made by switching between those five about 330 times per
 //! second, which is as fast as the mouse takes commands.
 //!
-//! DPI display, used over the air, where switching is too slow to mix colors:
+//! Over the air a command takes up to 10 ms, too slow for that, so there are only
+//! seven colors. White is a state of the test. For magenta, red and blue
+//! alternate, each sent after the answer to the last one, with a polling rate
+//! that makes the radio faster:
+//!   00/C0, 00/40      read and set the polling rate
+//!
+//! The other five come from the DPI display, which needs no switching:
 //!   04/85, 04/05      read and set the DPI
 //!   04/86, 04/06      read and set the DPI stages, and show the color of the
 //!                     active one for 3 seconds
@@ -48,8 +54,14 @@ const OFF: usize = 4;
 /// colors, but rare states then flicker visibly (330 / 6 = 55 per second).
 const PATTERN: i32 = 6;
 
-/// Colors of the DPI stages, fixed in the firmware.
-const STAGES: [[f32; 3]; 5] = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [0., 1., 1.], [1., 1., 0.]];
+/// Colors over the air: those of the five DPI stages, fixed in the firmware, then
+/// white and magenta from the factory test.
+const COLORS: [[f32; 3]; 7] =
+    [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [0., 1., 1.], [1., 1., 0.], [1., 1., 1.], [1., 0., 1.]];
+const STAGES: usize = 5;
+const MAGENTA: usize = 6;
+// Polling rate codes; 4000 and 2000 Hz give the fastest answers (6 ms)
+const FAST_RATES: [u8; 2] = [0x02, 0x04];
 // The mouse shows a stage for 3 s
 const STAGE_INTERVAL: Duration = Duration::from_secs(2);
 // Bytes of 04/06 and 04/86: storage, active stage, count, then 7 per stage
@@ -92,20 +104,20 @@ fn pattern(color: [u8; 3]) -> [i32; 5] {
     counts
 }
 
-/// The DPI stage with the most similar color.
-fn stage(color: [u8; 3]) -> usize {
+/// The most similar of `COLORS`.
+fn nearest(color: [u8; 3]) -> usize {
     let similarity = |i: &usize| {
-        let stage = STAGES[*i];
-        let dot: f32 = stage.iter().zip(color).map(|(s, c)| s * f32::from(c)).sum();
-        dot / stage.iter().sum::<f32>().sqrt()
+        let candidate = COLORS[*i];
+        let dot: f32 = candidate.iter().zip(color).map(|(s, c)| s * f32::from(c)).sum();
+        dot / candidate.iter().sum::<f32>().sqrt()
     };
-    (0..5).rev().max_by(|a, b| similarity(a).total_cmp(&similarity(b))).unwrap_or(0)
+    (0..COLORS.len()).rev().max_by(|a, b| similarity(a).total_cmp(&similarity(b))).unwrap_or(0)
 }
 
 /// Arguments of 04/06: every stage has the same DPI (x and y, big endian).
 fn equal_stages(active: usize, dpi: [u8; 4]) -> [u8; STAGES_LEN] {
     let mut args = [0u8; STAGES_LEN];
-    args[..3].copy_from_slice(&[RAM, active as u8 + 1, STAGES.len() as u8]);
+    args[..3].copy_from_slice(&[RAM, active as u8 + 1, STAGES as u8]);
     for (i, stage) in args[3..].as_chunks_mut::<7>().0.iter_mut().enumerate() {
         stage[0] = i as u8;
         stage[1..5].copy_from_slice(&dpi);
@@ -161,9 +173,9 @@ impl Link {
         Ok(Reply { status: STATUS_BUSY, args: [0; STAGES_LEN] })
     }
 
-    fn set_mode(&self, mode: Mode) -> io::Result<()> {
-        // `light` shows if it worked
-        self.ask(0x00, 0x04, &[mode as u8, 0]).map(|_| ())
+    /// Whether the mouse confirmed it. Its dongle changes its own mode in any case.
+    fn set_mode(&self, mode: Mode) -> io::Result<bool> {
+        Ok(self.ask(0x00, 0x04, &[mode as u8, 0])?.status == STATUS_OK)
     }
 
     /// Whether the LED was switched, which only works in the factory test.
@@ -216,7 +228,7 @@ impl Active {
         let mode = link.ask(0x00, 0x84, &[0, 0]).map_err(|e| e.to_string())?;
         let driver = mode.status == STATUS_OK && mode.args[0] == Mode::Driver as u8;
         let active = Self { link, before: if driver { Mode::Driver } else { Mode::Normal } };
-        let error = match active.link.set_mode(Mode::FactoryTest).and_then(|()| active.link.light(first)) {
+        let error = match active.link.set_mode(Mode::FactoryTest).and_then(|_| active.link.light(first)) {
             Ok(true) => return Ok(active),
             Ok(false) => "factory test rejected".to_string(),
             Err(e) => e.to_string(),
@@ -226,16 +238,16 @@ impl Active {
     }
 
     fn stop(self) {
-        for _ in 0..3 {
-            match self.link.set_mode(self.before).and_then(|()| self.link.light(OFF)) {
-                // Rejected, so the test mode has ended
-                Ok(false) => return,
-                Ok(true) => {}
+        for _ in 0..5 {
+            match self.link.set_mode(self.before) {
+                Ok(true) => return,
+                // A command can get lost over the air
+                Ok(false) => {}
                 // Unplugged, which has the same effect
                 Err(_) => return,
             }
         }
-        eprintln!("The LED is still in the factory test. Unplug the device to end it.");
+        eprintln!("The LED is still in the factory test. Turn the mouse off and on to end it.");
     }
 }
 
@@ -309,13 +321,21 @@ impl Light for TestLed {
 
 /// The LED of the mouse over the air.
 #[derive(Default)]
-struct StageLed {
+struct WirelessLed {
     link: Option<Link>,
-    /// Last stage sent, and when
+    /// Last DPI stage sent, and when
     shown: Option<(usize, Instant)>,
+    /// White or magenta
+    test: Option<Active>,
+    /// The test shows magenta
+    alternating: bool,
+    /// Which half of it is next
+    blue: bool,
+    /// Polling rate to go back to
+    rate: Option<u8>,
 }
 
-impl StageLed {
+impl WirelessLed {
     fn show_stage(link: &Link, stage: usize) -> io::Result<()> {
         // Read every time, it may be changed by other programs
         let now = link.ask(0x04, 0x85, &[RAM, 0, 0, 0, 0, 0, 0])?;
@@ -330,7 +350,7 @@ impl StageLed {
     }
 
     /// Loads the user's stages from the mouse's profile again.
-    fn restore(link: &Link) -> io::Result<bool> {
+    fn restore_stages(link: &Link) -> io::Result<bool> {
         let dpi = link.ask(0x04, 0x85, &[RAM, 0, 0, 0, 0, 0, 0])?;
         let mut request = [0u8; STAGES_LEN];
         request[0] = PROFILE;
@@ -347,9 +367,77 @@ impl StageLed {
         dpi_args[1..5].copy_from_slice(&dpi.args[1..5]);
         Ok(link.ask(0x04, 0x05, &dpi_args)?.status == STATUS_OK)
     }
+
+    fn end_stages(&mut self) {
+        if let Some(link) = &self.link
+            && self.shown.take().is_some()
+            && !(0..3).any(|_| Self::restore_stages(link).unwrap_or(false))
+        {
+            eprintln!("The mouse did not answer. Turn it off and on to get its DPI stages back.");
+        }
+    }
+
+    fn end_test(&mut self) {
+        if let Some(test) = self.test.take() {
+            test.stop();
+        }
+        self.end_fast_rate();
+    }
+
+    fn start_fast_rate(&mut self) -> io::Result<()> {
+        if let Some(link) = &self.link
+            && self.rate.is_none()
+        {
+            let now = link.ask(0x00, 0xc0, &[RAM, 0])?;
+            let rate = now.args[1];
+            if now.status == STATUS_OK && rate != 0 && !FAST_RATES.contains(&rate) {
+                self.rate = Some(rate);
+                link.ask(0x00, 0x40, &[RAM, FAST_RATES[1]])?;
+            }
+        }
+        Ok(())
+    }
+
+    fn end_fast_rate(&mut self) {
+        if let Some(link) = &self.link
+            && let Some(rate) = self.rate.take()
+            && !(0..3).any(|_| link.ask(0x00, 0x40, &[RAM, rate]).is_ok_and(|r| r.status == STATUS_OK))
+        {
+            eprintln!("The mouse did not answer. Turn it off and on to get its polling rate back.");
+        }
+    }
+
+    fn show_test(&mut self, color: usize) -> Result<(), String> {
+        self.end_stages();
+        // Only at the start of magenta
+        if color == MAGENTA && !(self.alternating && self.test.is_some()) {
+            self.start_fast_rate().map_err(|e| e.to_string())?;
+        }
+        let state = match color {
+            MAGENTA if self.blue => 2,
+            MAGENTA => 0,
+            _ => 3,
+        };
+        self.alternating = color == MAGENTA;
+        self.blue = !self.blue;
+        match &self.test {
+            // Rejected if the test mode has ended, no answer if the mouse sleeps
+            Some(test) => {
+                if !test.link.light(state).map_err(|e| e.to_string())? {
+                    self.test = None;
+                }
+            }
+            None => {
+                if let Some(path) = node(DONGLE)? {
+                    self.test = Some(Active::start(&path, state)?);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
-impl Light for StageLed {
+impl Light for WirelessLed {
     fn refresh(&mut self, color: [u8; 3]) -> Result<(), String> {
         if self.link.is_none()
             && let Some(path) = node(DONGLE)?
@@ -361,34 +449,50 @@ impl Light for StageLed {
     }
 
     fn show(&mut self, color: [u8; 3]) {
-        let stage = stage(color);
-        if self.shown.is_some_and(|(s, at)| s == stage && at.elapsed() < STAGE_INTERVAL) {
+        if self.link.is_none() {
+            return;
+        }
+        let color = nearest(color);
+        if color >= STAGES {
+            if color != MAGENTA {
+                self.end_fast_rate();
+            }
+            // Asleep or unplugged, tried again after a pause
+            if self.show_test(color).is_err() {
+                self.test = None;
+                self.link = None;
+            }
+            return;
+        }
+        self.end_test();
+        if self.shown.is_some_and(|(s, at)| s == color && at.elapsed() < STAGE_INTERVAL) {
             return;
         }
         if let Some(link) = &self.link {
-            if Self::show_stage(link, stage).is_err() {
+            if Self::show_stage(link, color).is_err() {
                 self.link = None;
             }
-            self.shown = Some((stage, Instant::now()));
+            self.shown = Some((color, Instant::now()));
         }
     }
 
     fn pause(&self, animated: bool) -> Duration {
-        match self.link {
-            None => REFRESH_INTERVAL,
-            Some(_) if animated => FRAME_INTERVAL,
-            Some(_) => STAGE_INTERVAL,
+        if self.link.is_none() {
+            REFRESH_INTERVAL
+        } else if self.test.is_some() && self.alternating {
+            // Magenta; waiting for the answer is the pace
+            Duration::ZERO
+        } else if animated {
+            FRAME_INTERVAL
+        } else {
+            STAGE_INTERVAL
         }
     }
 
     fn release(&mut self) {
-        let shown = self.shown.take();
-        if let Some(link) = self.link.take()
-            && shown.is_some()
-            && !(0..3).any(|_| Self::restore(&link).unwrap_or(false))
-        {
-            eprintln!("The mouse did not answer. Turn it off and on to get its DPI stages back.");
-        }
+        self.end_test();
+        self.end_stages();
+        self.link = None;
     }
 }
 
@@ -396,7 +500,7 @@ impl Light for StageLed {
 #[derive(Default)]
 pub struct Mouse {
     cable: TestLed,
-    wireless: StageLed,
+    wireless: WirelessLed,
 }
 
 impl Light for Mouse {
@@ -404,7 +508,13 @@ impl Light for Mouse {
         self.cable.refresh(color)?;
         let Some(active) = &self.cable.active else { return self.wireless.refresh(color) };
         // On the cable it does not answer over the air
-        if self.wireless.shown.take().is_some() && !matches!(StageLed::restore(&active.link), Ok(true)) {
+        if let Some(test) = self.wireless.test.take() {
+            test.stop();
+        }
+        if let Some(rate) = self.wireless.rate.take() {
+            active.link.ask(0x00, 0x40, &[RAM, rate]).map_err(|e| e.to_string())?;
+        }
+        if self.wireless.shown.take().is_some() && !matches!(WirelessLed::restore_stages(&active.link), Ok(true)) {
             eprintln!("Could not restore the DPI stages. Turn the mouse off and on to get them back.");
         }
         Ok(())
@@ -457,12 +567,14 @@ mod tests {
     }
 
     #[test]
-    fn stages() {
-        assert_eq!(stage([100, 0, 0]), 0);
-        assert_eq!(stage([0, 7, 0]), 1);
-        assert_eq!(stage([0, 4, 100]), 2);
-        assert_eq!(stage([0, 50, 50]), 3);
-        assert_eq!(stage([100, 60, 0]), 4);
+    fn wireless_colors() {
+        assert_eq!(nearest([100, 0, 0]), 0);
+        assert_eq!(nearest([0, 7, 0]), 1);
+        assert_eq!(nearest([0, 4, 100]), 2);
+        assert_eq!(nearest([0, 50, 50]), 3);
+        assert_eq!(nearest([100, 60, 0]), 4);
+        assert_eq!(nearest([90, 90, 100]), 5);
+        assert_eq!(nearest([60, 0, 100]), MAGENTA);
     }
 
     #[test]

@@ -17,7 +17,7 @@ The app is in German if your system is, otherwise in English.
 | Device | Battery | LED |
 |---|---|---|
 | Steam Controller (2026), Puck or cable | yes | while Steam is running |
-| Razer Viper V3 Pro | through OpenRazer | yes, five fixed colors when wireless; experimental. Dongle: choose between connection, battery level and battery warning |
+| Razer Viper V3 Pro | through OpenRazer | yes, seven fixed colors when wireless; experimental. Dongle: choose between connection, battery level and battery warning |
 | Razer BlackShark V2 Pro (2.4 GHz dongle `1532:0555`) | yes | no |
 | Other devices supported by [OpenRazer](https://openrazer.github.io/) | if the driver reports a battery | no |
 | Anything UPower knows, e.g. Bluetooth headphones | yes | no |
@@ -57,11 +57,14 @@ sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=hidraw
   green, blue, white or off; other colors are mixed by fast switching, so they
   come in steps and may flicker a little. While a mixed color is shown, other
   programs that ask the mouse for its battery may get no answer.
-- **Viper V3 Pro, wireless:** the app keeps the mouse's DPI display on, which knows
-  red, green, blue, cyan and yellow. Your DPI stays the same, but the DPI button
-  has no effect while a color is set, and the battery drains faster. Your stages
-  come back when you return to the status display or quit. After a crash, turn
-  the mouse off and on.
+- **Viper V3 Pro, wireless:** there are seven colors, without brightness, and the
+  battery drains faster.
+  - Red, green, blue, cyan and yellow come from the mouse's DPI display. Your DPI
+    stays the same, but the DPI button has no effect meanwhile.
+  - White and magenta use the factory test. Magenta is red and blue in quick turn
+    and raises the polling rate to 2000 Hz while it is shown.
+  - Your DPI stages and polling rate come back when you return to the status
+    display or quit. After a crash, turn the mouse off and on.
 - Only the choice for the dongle is stored in the device, nothing else. On exit, the LEDs go back
   to their normal behavior.
 - The LED commands are undocumented and were found by reading the firmware. They

@@ -47,8 +47,8 @@ pub const CONTROLLER: Info = Info { title: ("Controller-LED", "Controller LED"),
 pub const MOUSE: Info = Info {
     title: ("Maus-LED", "Mouse LED"),
     hint: (
-        "Über Funk zeigt die Maus nur Rot, Gelb, Grün, Cyan oder Blau, ohne Helligkeit. Die DPI-Taste wirkt solange nicht.",
-        "Wireless, the mouse only shows red, yellow, green, cyan or blue, without brightness. The DPI button has no effect meanwhile.",
+        "Über Funk zeigt die Maus nur Rot, Gelb, Grün, Cyan, Blau, Lila oder Weiß, ohne Helligkeit. Die DPI-Taste wirkt nur bei Lila und Weiß.",
+        "Wireless, the mouse only shows red, yellow, green, cyan, blue, magenta or white, without brightness. The DPI button only works with magenta and white.",
     ),
     file: "led-mouse",
 };

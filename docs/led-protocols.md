@@ -57,10 +57,15 @@ flickers visibly. The app therefore mixes in sixths.
 USB `1532:00C1`, interface 0. What it does with `FE/33` depends on its firmware:
 
 - **1.11** (tried) passes it on to the mouse, like the other commands here. That
-  takes about 10 ms each, too slow to mix colors without flicker.
+  takes about 10 ms each, or 6 ms at a polling rate of 2000 or 4000 Hz. Sent
+  faster, commands get lost. Two colors in turn look steady at 2000 Hz if each
+  command waits for the answer to the last one; longer patterns flicker.
 - **1.14** (only read) handles it itself and switches the LED of the dongle.
 
 Class `04` reaches the mouse in both.
+
+The polling rate is `00/40 <storage> <rate>`, read with `00/C0`: `10` is 500 Hz, `08`
+1000 Hz, `04` 2000 Hz, `02` 4000 Hz. Storage `00` is RAM.
 
 What the LED of the dongle shows can be chosen, also in 1.11. The dongle stores it:
 
