@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Akkustand
+Comment=Akkustand angeschlossener Geräte im Systemabschnitt
+Exec=battery-tray
+Icon=battery
+Terminal=false
+X-KDE-autostart-after=panel

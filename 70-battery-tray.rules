@@ -1,0 +1,11 @@
+# Lets the logged-in user access Razer devices that need raw HID commands.
+# Install: sudo cp 70-battery-tray.rules /etc/udev/rules.d/
+#          sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=hidraw
+
+# BlackShark V2 Pro 2.4 dongle: battery
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1532", ATTRS{idProduct}=="0555", TAG+="uaccess"
+
+# Viper V3 Pro on its cable, control interface only: LED. This also lets your
+# programs send any other command to the mouse, including the one that starts
+# its bootloader. Remove the line if you do not need the LED.
+SUBSYSTEM=="hidraw", ATTRS{modalias}=="usb:v1532p00C0*in00", TAG+="uaccess"

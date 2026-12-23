@@ -1,0 +1,54 @@
+# LED commands
+
+Found by reading the vendors' firmware and tried on real devices. Nothing here
+is documented by Valve or Razer.
+
+## Steam Controller (2026)
+
+USB `28de:1304` (Puck) or `28de:1302` (cable), firmware `6B19C043`. Commands are
+64-byte feature reports: `01 <command> <length> <payload>`, padded with zeros.
+
+| Bytes | Effect |
+|---|---|
+| `01 C5 04 <r> <g> <b> <w>` | Set the LED color, **0 to 100 per channel** (percent, not 0 to 255) |
+| `01 87 03 25 01 00` | Show that color |
+| `01 87 03 25 00 00` | Back to the normal status display |
+
+- The firmware applies the color about every 100 ms.
+- Everything is kept in RAM and lost when the controller turns off.
+- The Puck has one HID interface per controller slot. Empty slots fail with `EPIPE`.
+- Opening the hidraw node makes `hid-steam` remove its gamepad and battery until
+  the node is closed.
+
+## Razer Viper V3 Pro
+
+USB `1532:00C0` (cable), interface 0. Read from firmware 1.14, tried on 1.11. Over
+the wireless dongle (`1532:00C1`) this is untested.
+
+The usual Razer LED commands (classes `03` and `0F`) are not implemented. There
+is a factory test instead that switches the LED pins.
+
+Commands are 90-byte feature reports with report number 0:
+
+| Byte | Content |
+|---|---|
+| 0 | Status, 0 in requests. In answers: 1 busy, 2 OK, 3 error, 5 not supported |
+| 1 | Transaction id, `1F` |
+| 5 | Number of arguments |
+| 6, 7 | Class, command |
+| 8 … | Arguments |
+| 88 | XOR of bytes 2 to 87 |
+
+| Class/command | Arguments | Effect |
+|---|---|---|
+| `00/84` | `00 00` | Read the device mode |
+| `00/04` | `02 00` | Factory test mode, needed for the next command |
+| `FE/33` | `00 <r> <g> <b>` | LED, `00` or `FF` each: red, green, blue, white or off |
+| `00/04` | `00 00` | Normal mode, the firmware controls the LED again |
+
+> **Warning:** `00/04` with mode `01` starts the **bootloader**. Never send it. Do
+> not try out other commands of class `FE` either, some are radio tests.
+
+The mouse takes about 330 commands per second. That is enough to mix colors by
+switching between the three, but a color with a share of only a few percent
+flickers visibly. The app therefore mixes in sixths.
