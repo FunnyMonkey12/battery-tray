@@ -62,6 +62,13 @@ USB `1532:00C1`, interface 0. What it does with `FE/33` depends on its firmware:
 
 Class `04` reaches the mouse in both.
 
+What the LED of the dongle shows can be chosen, also in 1.11. The dongle stores it:
+
+| Class/command | Arguments | Effect |
+|---|---|---|
+| `07/90` | `00` | Read the display |
+| `07/10` | `<display>` | Set it: 1 connection, 2 battery level, 3 battery warning |
+
 ### Mouse over the air
 
 When the DPI stages are set, the mouse shows the color of the active stage for 3

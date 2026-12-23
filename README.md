@@ -17,7 +17,7 @@ The app is in German if your system is, otherwise in English.
 | Device | Battery | LED |
 |---|---|---|
 | Steam Controller (2026), Puck or cable | yes | while Steam is running |
-| Razer Viper V3 Pro | through OpenRazer | yes, five fixed colors when wireless; experimental |
+| Razer Viper V3 Pro | through OpenRazer | yes, five fixed colors when wireless; experimental. Dongle: choose between connection, battery level and battery warning |
 | Razer BlackShark V2 Pro (2.4 GHz dongle `1532:0555`) | yes | no |
 | Other devices supported by [OpenRazer](https://openrazer.github.io/) | if the driver reports a battery | no |
 | Anything UPower knows, e.g. Bluetooth headphones | yes | no |
@@ -62,7 +62,7 @@ sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=hidraw
   has no effect while a color is set, and the battery drains faster. Your stages
   come back when you return to the status display or quit. After a crash, turn
   the mouse off and on.
-- Nothing is written to the devices' permanent memory. On exit, the LEDs go back
+- Only the choice for the dongle is stored in the device, nothing else. On exit, the LEDs go back
   to their normal behavior.
 - The LED commands are undocumented and were found by reading the firmware. They
   may stop working after an update. Use them at your own risk.

@@ -10,7 +10,7 @@ mod text;
 mod upower;
 
 use ksni::blocking::TrayMethods;
-use ksni::menu::StandardItem;
+use ksni::menu::{RadioGroup, RadioItem, StandardItem, SubMenu};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -185,6 +185,31 @@ impl BatteryTray {
         let missing = (!led_mouse::accessible()?).then_some(tr("udev-Regel fehlt", "udev rule missing"));
         Some(led_item(led::MOUSE, missing, |t| &t.mouse_led))
     }
+
+    /// Only there while the dongle of a Viper V3 Pro is.
+    fn dongle_led_item(&self) -> Option<ksni::MenuItem<Self>> {
+        let current = led_mouse::dongle_display()?;
+        let displays = led_mouse::DONGLE_DISPLAYS;
+        let group = RadioGroup {
+            // Nothing is checked for an unknown display
+            selected: usize::from(current).wrapping_sub(1),
+            select: Box::new(|_, index| {
+                if let Err(e) = led_mouse::set_dongle_display(index as u8 + 1) {
+                    eprintln!("led-dongle: {e}");
+                }
+            }),
+            options: displays.map(|(de, en)| RadioItem { label: tr(de, en).into(), ..Default::default() }).into(),
+        };
+        Some(
+            SubMenu {
+                label: tr("Empfänger-LED", "Dongle LED").into(),
+                icon_name: "color-management".into(),
+                submenu: vec![group.into()],
+                ..Default::default()
+            }
+            .into(),
+        )
+    }
 }
 
 /// Opens the LED editor; disabled if something is `missing`.
@@ -252,6 +277,7 @@ impl ksni::Tray for BatteryTray {
         items.push(ksni::MenuItem::Separator);
         items.extend(self.controller_led_item());
         items.extend(self.mouse_led_item());
+        items.extend(self.dongle_led_item());
         items.push(
             StandardItem {
                 label: tr("Beenden", "Quit").into(),

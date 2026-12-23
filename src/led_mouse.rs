@@ -17,7 +17,9 @@
 //!                     active one for 3 seconds
 //! All stages get the current DPI, so choosing one only changes the color.
 //!
-//! Everything is only written to RAM.
+//! The dongle has an LED with three displays: 07/90 reads, 07/10 sets which.
+//!
+//! Except for that one, everything is only written to RAM.
 
 use crate::led::{Light, REFRESH_INTERVAL};
 use crate::{hidraw, razer};
@@ -178,6 +180,24 @@ fn node(hid_id: &str) -> Result<Option<PathBuf>, String> {
         fs::read_to_string(format!("/sys/class/hidraw/{name}/device/uevent"))
             .is_ok_and(|u| u.lines().any(|l| l.starts_with("HID_PHYS=") && l.ends_with("/input0")))
     }))
+}
+
+/// What the LED of the dongle shows, numbered from 1 as in the command.
+pub const DONGLE_DISPLAYS: [(&str, &str); 3] =
+    [("Verbindung", "Connection"), ("Akkustand", "Battery level"), ("Akkuwarnung", "Battery warning")];
+
+/// The number of the current display; `None` without a dongle or access to it.
+pub fn dongle_display() -> Option<u8> {
+    let reply = Link(hidraw::open(&node(DONGLE).ok()??).ok()?).ask(0x07, 0x90, &[0]).ok()?;
+    (reply.status == STATUS_OK).then_some(reply.args[0])
+}
+
+/// The dongle stores this permanently, so only on request.
+pub fn set_dongle_display(display: u8) -> Result<(), String> {
+    let path = node(DONGLE)?.ok_or("dongle not connected")?;
+    let link = Link(hidraw::open(&path).map_err(|e| e.to_string())?);
+    let status = link.ask(0x07, 0x10, &[display]).map_err(|e| e.to_string())?.status;
+    if status == STATUS_OK { Ok(()) } else { Err(format!("display rejected (status {status})")) }
 }
 
 /// `None` if not connected, `false` if the udev rule is missing.
